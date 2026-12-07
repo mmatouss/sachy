@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Šachy – prototyp</title>
+<style>
+  :root {
+    --svetle: #eeeed2;
+    --tmave: #769656;
+    --vyber: rgba(255, 255, 0, 0.5);
+    --posledni: rgba(246, 246, 105, 0.55);
+    --pozadi: #302e2b;
+    --text: #e8e6e3;
+    --velikost: min(11vmin, 72px);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    background: var(--pozadi);
+    color: var(--text);
+    font-family: system-ui, "Segoe UI", sans-serif;
+  }
+  h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
+  .info { font-size: 1rem; opacity: 0.85; }
+  .obal {
+    padding: 10px;
+    background: #262421;
+    border-radius: 8px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+  }
+  .sachovnice {
+    display: grid;
+    grid-template-columns: repeat(8, var(--velikost));
+    grid-template-rows: repeat(8, var(--velikost));
+    border-radius: 4px;
+    overflow: hidden;
+    user-select: none;
+  }
+  .pole {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .pole.svetle { background: var(--svetle); }
+  .pole.tmave  { background: var(--tmave); }
+  .pole.posledni::before,
+  .pole.vybrane::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .pole.posledni::before { background: var(--posledni); }
+  .pole.vybrane::before  { background: var(--vyber); }
+
+  /* Souřadnice v rozích polí */
+  .souradnice {
+    position: absolute;
+    font-size: calc(var(--velikost) * 0.18);
+    font-weight: 700;
+    pointer-events: none;
+  }
+  .souradnice.cislo   { top: 3px; left: 4px; }
+  .souradnice.pismeno { bottom: 2px; right: 4px; }
+  .pole.svetle .souradnice { color: var(--tmave); }
+  .pole.tmave  .souradnice { color: var(--svetle); }
+
+  /* Figurky – plné znaky, barvu řeší CSS */
+  .figurka {
+    position: relative;
+    font-size: calc(var(--velikost) * 0.78);
+    line-height: 1;
+    font-family: "Segoe UI Symbol", "DejaVu Sans", "Noto Sans Symbols2", serif;
+    transition: transform 0.1s;
+  }
+  .figurka.bila {
+    color: #ffffff;
+    text-shadow:
+      -1px -1px 0 #222, 1px -1px 0 #222,
+      -1px  1px 0 #222, 1px  1px 0 #222,
+      0 2px 3px rgba(0,0,0,0.4);
+  }
+  .figurka.cerna {
+    color: #1a1a1a;
+    text-shadow: 0 2px 3px rgba(0,0,0,0.35);
+  }
+  .pole:hover .figurka { transform: scale(1.08); }
+
+  button {
+    padding: 10px 22px;
+    font-size: 1rem;
+    border: none;
+    border-radius: 6px;
+    background: #81b64c;
+    color: white;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 0 #5d8a35;
+  }
+  button:hover { background: #95c95f; }
+  button:active { transform: translateY(2px); box-shadow: 0 2px 0 #5d8a35; }
+</style>
+</head>
+<body>
+  <h1>♞ Šachy – prototyp</h1>
+  <div class="info" id="info">Na tahu: bílý</div>
+  <div class="obal">
+    <div class="sachovnice" id="sachovnice"></div>
+  </div>
+  <button id="novaHra">Nová hra</button>
+
+<script>
+  // Znaky figurek (plné varianty, ︎ zabrání zobrazení jako emoji)
+  const ZNAKY = { K: "♚", D: "♛", V: "♜", S: "♝", J: "♞", P: "♟" };
+  const SLOUPCE = "abcdefgh";
+
+  // Stav hry: pole 8×8, řádek 0 = 8. řada (nahoře), řádek 7 = 1. řada (dole)
+  let deska = [];
+  let vybrane = null;     // { r, s } vybraného pole
+  let posledniTah = null; // { z: {r,s}, na: {r,s} }
+  let naTahu = "bila";
+
+  function zakladniPostaveni() {
+    // Věž, jezdec, střelec, dáma, král, střelec, jezdec, věž
+    // Dáma na d-sloupci = stojí na své barvě (bílá d1 světlé, černá d8 tmavé)
+    const zadniRada = ["V", "J", "S", "D", "K", "S", "J", "V"];
+    const d = Array.from({ length: 8 }, () => Array(8).fill(null));
+    for (let s = 0; s < 8; s++) {
+      d[0][s] = { typ: zadniRada[s], barva: "cerna" }; // 8. řada
+      d[1][s] = { typ: "P", barva: "cerna" };          // 7. řada
+      d[6][s] = { typ: "P", barva: "bila" };           // 2. řada
+      d[7][s] = { typ: zadniRada[s], barva: "bila" };  // 1. řada
+    }
+    return d;
+  }
+
+  function vykresli() {
+    const el = document.getElementById("sachovnice");
+    el.innerHTML = "";
+    for (let r = 0; r < 8; r++) {
+      for (let s = 0; s < 8; s++) {
+        const pole = document.createElement("div");
+        pole.className = "pole " + ((r + s) % 2 === 0 ? "svetle" : "tmave");
+        if (vybrane && vybrane.r === r && vybrane.s === s) pole.classList.add("vybrane");
+        if (posledniTah &&
+            ((posledniTah.z.r === r && posledniTah.z.s === s) ||
+             (posledniTah.na.r === r && posledniTah.na.s === s))) {
+          pole.classList.add("posledni");
+        }
+
+        // Souřadnice: čísla v levém sloupci, písmena ve spodní řadě
+        if (s === 0) pole.insertAdjacentHTML("beforeend", `<span class="souradnice cislo">${8 - r}</span>`);
+        if (r === 7) pole.insertAdjacentHTML("beforeend", `<span class="souradnice pismeno">${SLOUPCE[s]}</span>`);
+
+        const f = deska[r][s];
+        if (f) {
+          const span = document.createElement("span");
+          span.className = "figurka " + f.barva;
+          span.textContent = ZNAKY[f.typ] + "︎";
+          pole.appendChild(span);
+        }
+
+        pole.addEventListener("click", () => klik(r, s));
+        el.appendChild(pole);
+      }
+    }
+    document.getElementById("info").textContent =
+      "Na tahu: " + (naTahu === "bila" ? "bílý" : "černý");
+  }
+
+  // Prototyp: zatím bez kontroly pravidel – figurka se dá přesunout kamkoli
+  function klik(r, s) {
+    const f = deska[r][s];
+    if (vybrane) {
+      if (vybrane.r === r && vybrane.s === s) { vybrane = null; vykresli(); return; }
+      if (f && f.barva === naTahu) { vybrane = { r, s }; vykresli(); return; }
+      deska[r][s] = deska[vybrane.r][vybrane.s];
+      deska[vybrane.r][vybrane.s] = null;
+      posledniTah = { z: vybrane, na: { r, s } };
+      vybrane = null;
+      naTahu = naTahu === "bila" ? "cerna" : "bila";
+    } else if (f && f.barva === naTahu) {
+      vybrane = { r, s };
+    }
+    vykresli();
+  }
+
+  function novaHra() {
+    deska = zakladniPostaveni();
+    vybrane = null;
+    posledniTah = null;
+    naTahu = "bila";
+    vykresli();
+  }
+
+  document.getElementById("novaHra").addEventListener("click", novaHra);
+  novaHra();
+</script>
+</body>
+</html>
