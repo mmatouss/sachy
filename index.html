@@ -145,6 +145,40 @@
   .konec .vysledek { font-size: 2rem; font-weight: 700; }
   .konec .duvod { font-size: 1.1rem; opacity: 0.9; }
 
+  /* Šachové hodiny */
+  .hodiny {
+    width: calc(var(--velikost) * 8 + 20px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: #262421;
+    border-radius: 8px;
+    opacity: 0.6;
+    transition: opacity 0.2s, background 0.2s;
+  }
+  .hodiny .jmeno { font-weight: 600; }
+  .hodiny .cas {
+    font-size: 1.7rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 12px;
+    border-radius: 6px;
+    background: #1a1917;
+  }
+  .hodiny.aktivni { opacity: 1; background: #3a3835; }
+  .hodiny.aktivni .cas { background: #e8e6e3; color: #1a1917; }
+  .hodiny.malo .cas { background: #c0392b; color: white; }
+  .volba-casu { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+  .volba-casu span { opacity: 0.8; margin-right: 4px; }
+  .volba-casu button {
+    padding: 6px 14px;
+    background: #4a4744;
+    box-shadow: 0 3px 0 #2f2d2a;
+  }
+  .volba-casu button:hover { background: #5c5955; }
+  .volba-casu button.zvoleny { background: #81b64c; box-shadow: 0 3px 0 #5d8a35; }
+
   button {
     padding: 10px 22px;
     font-size: 1rem;
@@ -162,7 +196,14 @@
 </head>
 <body>
   <h1>♞ Šachy – prototyp</h1>
+  <div class="volba-casu" id="volbaCasu">
+    <span>Čas na hráče:</span>
+    <button data-minuty="5">5 min</button>
+    <button data-minuty="10">10 min</button>
+    <button data-minuty="15">15 min</button>
+  </div>
   <div class="info" id="info">Na tahu: bílý</div>
+  <div class="hodiny" id="hodiny-cerna"><span class="jmeno">♚ Černý</span><span class="cas">10:00</span></div>
   <div class="obal">
     <div class="sachovnice" id="sachovnice"></div>
     <div class="konec" id="konec">
@@ -171,6 +212,7 @@
       <button id="znovu">Hrát znovu</button>
     </div>
   </div>
+  <div class="hodiny" id="hodiny-bila"><span class="jmeno">♔ Bílý</span><span class="cas">10:00</span></div>
   <div class="hlaska" id="hlaska"></div>
   <button id="novaHra">Nová hra</button>
 
@@ -461,6 +503,65 @@
     document.getElementById("hlaska").textContent = sach ? "Šach!" + (hlaska ? " · " + hlaska : "") : hlaska;
   }
 
+  // ---------- Šachové hodiny ----------
+  let minuty = 10;          // zvolený čas na hráče
+  let cas = {};             // zbývající čas v milisekundách { bila, cerna }
+  let posledniTik = null;   // kdy hodiny naposledy odečítaly
+
+  // Hodiny běží hráči, který je na tahu – ale až po prvním tahu bílého
+  function tik() {
+    const ted = performance.now();
+    if (!konecHry && posledniTah && posledniTik !== null) {
+      cas[naTahu] -= ted - posledniTik;
+      if (cas[naTahu] <= 0) {
+        cas[naTahu] = 0;
+        vyprselCas(naTahu);
+      }
+    }
+    posledniTik = ted;
+    zobrazHodiny();
+  }
+
+  // Může daná barva ještě vůbec dát mat? (pro výsledek při vypršení času)
+  function muzeDatMat(barva) {
+    const figurky = [];
+    for (const rada of deska)
+      for (const f of rada)
+        if (f && f.barva === barva && f.typ !== "K") figurky.push(f.typ);
+    if (figurky.length === 0) return false;
+    if (figurky.length === 1 && (figurky[0] === "S" || figurky[0] === "J")) return false;
+    return true;
+  }
+
+  function vyprselCas(barva) {
+    const vitez = souper(barva);
+    if (muzeDatMat(vitez)) ukazKonec(`${JMENO[vitez]} vyhrál!`, `${JMENO[barva]} vyčerpal čas`);
+    else ukazKonec("Remíza", `${JMENO[barva]} vyčerpal čas, ale soupeř nemá materiál na mat`);
+    vykresli();
+  }
+
+  function formatCasu(ms) {
+    if (ms < 10000) return (Math.max(0, ms) / 1000).toFixed(1).replace(/^(\d)/, "0:0$1");
+    const sekundy = Math.ceil(ms / 1000);
+    return Math.floor(sekundy / 60) + ":" + String(sekundy % 60).padStart(2, "0");
+  }
+
+  function zobrazHodiny() {
+    for (const barva of ["bila", "cerna"]) {
+      const el = document.getElementById("hodiny-" + barva);
+      el.querySelector(".cas").textContent = formatCasu(cas[barva]);
+      el.classList.toggle("aktivni", !konecHry && naTahu === barva);
+      el.classList.toggle("malo", cas[barva] < 30000);
+    }
+  }
+
+  function zvolCas(m) {
+    minuty = m;
+    document.querySelectorAll("#volbaCasu button").forEach((b) =>
+      b.classList.toggle("zvoleny", Number(b.dataset.minuty) === m));
+    novaHra();
+  }
+
   function ukazKonec(vysledek, duvod) {
     konecHry = true;
     document.getElementById("vysledek").textContent = vysledek;
@@ -474,6 +575,8 @@
     const f = deska[r][s];
     const tah = vybrane && moznosti.find((t) => t.r === r && t.s === s);
     if (tah) {
+      tik();                      // odečti čas přesně do okamžiku tahu
+      if (konecHry) return;       // čas mohl právě vypršet
       const hlaska = provedTah(vybrane, tah);
       vybrane = null;
       moznosti = [];
@@ -500,14 +603,20 @@
     };
     enPassant = null;
     konecHry = false;
+    cas = { bila: minuty * 60000, cerna: minuty * 60000 };
+    posledniTik = null;
     document.getElementById("konec").classList.remove("zobrazit");
     document.getElementById("hlaska").textContent = "";
     vykresli();
+    zobrazHodiny();
   }
 
   document.getElementById("novaHra").addEventListener("click", novaHra);
   document.getElementById("znovu").addEventListener("click", novaHra);
-  novaHra();
+  document.querySelectorAll("#volbaCasu button").forEach((b) =>
+    b.addEventListener("click", () => zvolCas(Number(b.dataset.minuty))));
+  setInterval(tik, 100);
+  zvolCas(10);
 </script>
 </body>
 </html>
