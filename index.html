@@ -94,6 +94,23 @@
   }
   .pole:hover .figurka { transform: scale(1.08); }
 
+  /* Značka speciálního tahu (rošáda / en passant) */
+  .pole.specialni::after {
+    content: "";
+    position: absolute;
+    width: 34%;
+    height: 34%;
+    border-radius: 50%;
+    background: rgba(30, 120, 220, 0.55);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.6);
+    pointer-events: none;
+  }
+  .hlaska {
+    min-height: 1.4em;
+    font-weight: 600;
+    color: #f6d860;
+  }
+
   button {
     padding: 10px 22px;
     font-size: 1rem;
@@ -115,6 +132,7 @@
   <div class="obal">
     <div class="sachovnice" id="sachovnice"></div>
   </div>
+  <div class="hlaska" id="hlaska"></div>
   <button id="novaHra">Nová hra</button>
 
 <script>
@@ -127,6 +145,84 @@
   let vybrane = null;     // { r, s } vybraného pole
   let posledniTah = null; // { z: {r,s}, na: {r,s} }
   let naTahu = "bila";
+  // Práva na rošádu: ztratí se, když se pohne král nebo daná věž
+  let rosada = {};
+  // Pole, na které lze vzít en passant (políčko „za“ pěšcem, který právě táhl o 2)
+  let enPassant = null;
+
+  const souper = (barva) => (barva === "bila" ? "cerna" : "bila");
+  const naDesce = (r, s) => r >= 0 && r < 8 && s >= 0 && s < 8;
+
+  // Je pole (r, s) napadené nějakou figurkou dané barvy?
+  function napadeno(r, s, utocnik) {
+    // Pěšci (bílý útočí nahoru = na menší r, takže hledáme pod polem)
+    const smerP = utocnik === "bila" ? 1 : -1;
+    for (const ds of [-1, 1]) {
+      const f = naDesce(r + smerP, s + ds) && deska[r + smerP][s + ds];
+      if (f && f.barva === utocnik && f.typ === "P") return true;
+    }
+    // Jezdci
+    for (const [dr, ds] of [[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]]) {
+      const f = naDesce(r + dr, s + ds) && deska[r + dr][s + ds];
+      if (f && f.barva === utocnik && f.typ === "J") return true;
+    }
+    // Král
+    for (let dr = -1; dr <= 1; dr++) for (let ds = -1; ds <= 1; ds++) {
+      if (!dr && !ds) continue;
+      const f = naDesce(r + dr, s + ds) && deska[r + dr][s + ds];
+      if (f && f.barva === utocnik && f.typ === "K") return true;
+    }
+    // Věže/dáma rovně, střelci/dáma šikmo
+    const smery = [
+      [[1,0],[-1,0],[0,1],[0,-1], "V"],
+      [[1,1],[1,-1],[-1,1],[-1,-1], "S"],
+    ];
+    for (const sada of smery) {
+      const typ = sada[4];
+      for (const [dr, ds] of sada.slice(0, 4)) {
+        let rr = r + dr, ss = s + ds;
+        while (naDesce(rr, ss)) {
+          const f = deska[rr][ss];
+          if (f) {
+            if (f.barva === utocnik && (f.typ === typ || f.typ === "D")) return true;
+            break;
+          }
+          rr += dr; ss += ds;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Speciální tahy figurky na poli (r, s): [{ r, s, druh }]
+  function specialniTahy(r, s) {
+    const f = deska[r][s];
+    const tahy = [];
+    if (!f) return tahy;
+
+    // Rošáda: král na výchozím poli, práva, volná cesta,
+    // král není v šachu a nepřechází přes napadené pole
+    if (f.typ === "K") {
+      const rada = f.barva === "bila" ? 7 : 0;
+      const prava = rosada[f.barva];
+      if (r === rada && s === 4 && !napadeno(rada, 4, souper(f.barva))) {
+        const radaVolna = (sloupce) => sloupce.every((x) => !deska[rada][x]);
+        const bezpecne = (sloupce) => sloupce.every((x) => !napadeno(rada, x, souper(f.barva)));
+        if (prava.kratka && radaVolna([5, 6]) && bezpecne([5, 6]))
+          tahy.push({ r: rada, s: 6, druh: "kratka" });
+        if (prava.dlouha && radaVolna([1, 2, 3]) && bezpecne([2, 3]))
+          tahy.push({ r: rada, s: 2, druh: "dlouha" });
+      }
+    }
+
+    // En passant: pěšec stojí vedle pěšce, který právě táhl o 2 pole
+    if (f.typ === "P" && enPassant) {
+      const smer = f.barva === "bila" ? -1 : 1;
+      if (enPassant.r === r + smer && Math.abs(enPassant.s - s) === 1)
+        tahy.push({ r: enPassant.r, s: enPassant.s, druh: "enpassant" });
+    }
+    return tahy;
+  }
 
   function zakladniPostaveni() {
     // Věž, jezdec, střelec, dáma, král, střelec, jezdec, věž
@@ -145,6 +241,7 @@
   function vykresli() {
     const el = document.getElementById("sachovnice");
     el.innerHTML = "";
+    const specialni = vybrane ? specialniTahy(vybrane.r, vybrane.s) : [];
     for (let r = 0; r < 8; r++) {
       for (let s = 0; s < 8; s++) {
         const pole = document.createElement("div");
@@ -155,6 +252,7 @@
              (posledniTah.na.r === r && posledniTah.na.s === s))) {
           pole.classList.add("posledni");
         }
+        if (specialni.some((t) => t.r === r && t.s === s)) pole.classList.add("specialni");
 
         // Souřadnice: čísla v levém sloupci, písmena ve spodní řadě
         if (s === 0) pole.insertAdjacentHTML("beforeend", `<span class="souradnice cislo">${8 - r}</span>`);
@@ -176,17 +274,60 @@
       "Na tahu: " + (naTahu === "bila" ? "bílý" : "černý");
   }
 
-  // Prototyp: zatím bez kontroly pravidel – figurka se dá přesunout kamkoli
+  // Provede tah z (z) na (na) včetně speciálních tahů a aktualizuje práva
+  function provedTah(z, na) {
+    const f = deska[z.r][z.s];
+    const special = specialniTahy(z.r, z.s).find((t) => t.r === na.r && t.s === na.s);
+    let hlaska = "";
+
+    // Král táhne o 2 pole do strany bez platné rošády = nepovolený tah
+    if (f.typ === "K" && z.r === na.r && Math.abs(na.s - z.s) === 2 && !special) {
+      return "Rošáda teď není možná.";
+    }
+
+    deska[na.r][na.s] = f;
+    deska[z.r][z.s] = null;
+
+    if (special && special.druh === "kratka") {
+      deska[na.r][5] = deska[na.r][7];   // věž h → f
+      deska[na.r][7] = null;
+      hlaska = "Malá rošáda (O-O)";
+    } else if (special && special.druh === "dlouha") {
+      deska[na.r][3] = deska[na.r][0];   // věž a → d
+      deska[na.r][0] = null;
+      hlaska = "Velká rošáda (O-O-O)";
+    } else if (special && special.druh === "enpassant") {
+      deska[z.r][na.s] = null;           // sebraný pěšec stojí vedle, ne na cílovém poli
+      hlaska = "En passant!";
+    }
+
+    // Ztráta práv na rošádu: pohnul se král, věž, nebo byla věž sebrána
+    if (f.typ === "K") rosada[f.barva] = { kratka: false, dlouha: false };
+    const rohy = [[7, 7, "bila", "kratka"], [7, 0, "bila", "dlouha"],
+                  [0, 7, "cerna", "kratka"], [0, 0, "cerna", "dlouha"]];
+    for (const [rr, ss, barva, strana] of rohy) {
+      if ((z.r === rr && z.s === ss) || (na.r === rr && na.s === ss)) rosada[barva][strana] = false;
+    }
+
+    // Nové pole pro en passant platí jen pro jediný následující tah
+    enPassant = (f.typ === "P" && Math.abs(na.r - z.r) === 2)
+      ? { r: (z.r + na.r) / 2, s: z.s }
+      : null;
+
+    posledniTah = { z, na };
+    naTahu = souper(naTahu);
+    return hlaska;
+  }
+
+  // Prototyp: běžné tahy se zatím nekontrolují, speciální tahy ano
   function klik(r, s) {
     const f = deska[r][s];
     if (vybrane) {
       if (vybrane.r === r && vybrane.s === s) { vybrane = null; vykresli(); return; }
       if (f && f.barva === naTahu) { vybrane = { r, s }; vykresli(); return; }
-      deska[r][s] = deska[vybrane.r][vybrane.s];
-      deska[vybrane.r][vybrane.s] = null;
-      posledniTah = { z: vybrane, na: { r, s } };
+      const hlaska = provedTah(vybrane, { r, s });
+      document.getElementById("hlaska").textContent = hlaska;
       vybrane = null;
-      naTahu = naTahu === "bila" ? "cerna" : "bila";
     } else if (f && f.barva === naTahu) {
       vybrane = { r, s };
     }
@@ -198,6 +339,12 @@
     vybrane = null;
     posledniTah = null;
     naTahu = "bila";
+    rosada = {
+      bila:  { kratka: true, dlouha: true },
+      cerna: { kratka: true, dlouha: true },
+    };
+    enPassant = null;
+    document.getElementById("hlaska").textContent = "";
     vykresli();
   }
 
