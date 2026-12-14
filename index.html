@@ -192,6 +192,10 @@
   }
   button:hover { background: #95c95f; }
   button:active { transform: translateY(2px); box-shadow: 0 2px 0 #5d8a35; }
+  .ovladani { display: flex; gap: 10px; }
+  button.vedlejsi { background: #4a4744; box-shadow: 0 4px 0 #2f2d2a; }
+  button.vedlejsi:hover { background: #5c5955; }
+  button.vedlejsi.vypnuto { opacity: 0.6; }
 </style>
 </head>
 <body>
@@ -214,7 +218,10 @@
   </div>
   <div class="hodiny" id="hodiny-bila"><span class="jmeno">♔ Bílý</span><span class="cas">10:00</span></div>
   <div class="hlaska" id="hlaska"></div>
-  <button id="novaHra">Nová hra</button>
+  <div class="ovladani">
+    <button id="novaHra">Nová hra</button>
+    <button id="zvukTlacitko" class="vedlejsi" title="Zapnout / vypnout zvuk">🔊 Zvuk</button>
+  </div>
 
 <script>
   // Znaky figurek (plné varianty, ︎ zabrání zobrazení jako emoji)
@@ -503,6 +510,101 @@
     document.getElementById("hlaska").textContent = sach ? "Šach!" + (hlaska ? " · " + hlaska : "") : hlaska;
   }
 
+  // ---------- Zvukové efekty ----------
+  // Zvuky se vytváří přímo v prohlížeči (Web Audio API), takže nejsou potřeba žádné soubory.
+  // Nastavení zvuku si prohlížeč pamatuje (když to dovolí – např. v anonymním okně nemusí)
+  function nactiNastaveni() {
+    try { return localStorage.getItem("sachy-zvuk"); } catch (e) { return null; }
+  }
+  function ulozNastaveni(hodnota) {
+    try { localStorage.setItem("sachy-zvuk", hodnota); } catch (e) { /* nevadí */ }
+  }
+  let zvukZapnuty = nactiNastaveni() !== "vypnuto";
+  let audio = null;
+
+  function audioKontext() {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+    return audio;
+  }
+
+  // Dřevěné „klepnutí“ figurky o desku: krátký šum přes filtr + hluboký úder
+  function klepnuti(zacatek, vyska, hlasitost) {
+    const a = audioKontext();
+    const t = a.currentTime + zacatek;
+    const delka = 0.08;
+    const sum = a.createBuffer(1, Math.floor(a.sampleRate * delka), a.sampleRate);
+    const data = sum.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 4);
+    const zdroj = a.createBufferSource();
+    zdroj.buffer = sum;
+    const filtr = a.createBiquadFilter();
+    filtr.type = "bandpass";
+    filtr.frequency.value = vyska;
+    filtr.Q.value = 1.2;
+    const g = a.createGain();
+    g.gain.value = hlasitost;
+    zdroj.connect(filtr).connect(g).connect(a.destination);
+    zdroj.start(t);
+
+    const uder = a.createOscillator();
+    const gu = a.createGain();
+    uder.frequency.setValueAtTime(vyska / 8, t);
+    uder.frequency.exponentialRampToValueAtTime(vyska / 16, t + 0.08);
+    gu.gain.setValueAtTime(hlasitost * 0.6, t);
+    gu.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+    uder.connect(gu).connect(a.destination);
+    uder.start(t);
+    uder.stop(t + 0.12);
+  }
+
+  // Čistý tón (pro šach, konec hry a docházející čas)
+  function ton(frekvence, zacatek, delka, hlasitost = 0.2, typ = "triangle") {
+    const a = audioKontext();
+    const t = a.currentTime + zacatek;
+    const osc = a.createOscillator();
+    const g = a.createGain();
+    osc.type = typ;
+    osc.frequency.value = frekvence;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(hlasitost, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + delka);
+    osc.connect(g).connect(a.destination);
+    osc.start(t);
+    osc.stop(t + delka + 0.05);
+  }
+
+  let posledniZvuk = null; // pro testování: jaký zvuk zazněl naposledy
+
+  function zvuk(druh) {
+    posledniZvuk = druh;
+    if (!zvukZapnuty) return;
+    try {
+      switch (druh) {
+        case "tah":    klepnuti(0, 1800, 0.6); break;
+        case "brani":  klepnuti(0, 1100, 0.9); klepnuti(0.045, 1600, 0.5); break;
+        case "rosada": klepnuti(0, 1800, 0.6); klepnuti(0.13, 1500, 0.6); break;
+        case "sach":   ton(988, 0, 0.12, 0.18); ton(740, 0.12, 0.22, 0.18); break;
+        case "vyhra":  [523, 659, 784, 1047].forEach((f, i) => ton(f, 0.15 + i * 0.12, 0.5, 0.16)); break;
+        case "remiza": ton(523, 0.15, 0.45, 0.15); ton(494, 0.45, 0.6, 0.15); break;
+        case "tik":    ton(1600, 0, 0.04, 0.08, "square"); break;
+      }
+    } catch (e) { /* prohlížeč bez zvuku – hra běží dál */ }
+  }
+
+  function prepniZvuk() {
+    zvukZapnuty = !zvukZapnuty;
+    ulozNastaveni(zvukZapnuty ? "zapnuto" : "vypnuto");
+    zobrazZvuk();
+    if (zvukZapnuty) zvuk("tah");
+  }
+
+  function zobrazZvuk() {
+    const b = document.getElementById("zvukTlacitko");
+    b.textContent = zvukZapnuty ? "🔊 Zvuk" : "🔇 Bez zvuku";
+    b.classList.toggle("vypnuto", !zvukZapnuty);
+  }
+
   // ---------- Šachové hodiny ----------
   let minuty = 10;          // zvolený čas na hráče
   let cas = {};             // zbývající čas v milisekundách { bila, cerna }
@@ -512,7 +614,11 @@
   function tik() {
     const ted = performance.now();
     if (!konecHry && posledniTah && posledniTik !== null) {
+      const predtim = cas[naTahu];
       cas[naTahu] -= ted - posledniTik;
+      // Pod 10 sekund tikne hodinami každou celou sekundu
+      if (cas[naTahu] > 0 && cas[naTahu] < 10000 &&
+          Math.ceil(cas[naTahu] / 1000) < Math.ceil(predtim / 1000)) zvuk("tik");
       if (cas[naTahu] <= 0) {
         cas[naTahu] = 0;
         vyprselCas(naTahu);
@@ -568,6 +674,7 @@
     document.getElementById("duvod").textContent = duvod;
     document.getElementById("konec").classList.add("zobrazit");
     document.getElementById("hlaska").textContent = vysledek + " – " + duvod;
+    zvuk(vysledek === "Remíza" ? "remiza" : "vyhra");
   }
 
   function klik(r, s) {
@@ -577,10 +684,13 @@
     if (tah) {
       tik();                      // odečti čas přesně do okamžiku tahu
       if (konecHry) return;       // čas mohl právě vypršet
+      const bere = !!deska[r][s] || tah.druh === "enpassant";
       const hlaska = provedTah(vybrane, tah);
       vybrane = null;
       moznosti = [];
+      zvuk(tah.druh === "kratka" || tah.druh === "dlouha" ? "rosada" : bere ? "brani" : "tah");
       zkontrolujKonec(hlaska);
+      if (!konecHry && jeVSachu(deska, naTahu)) zvuk("sach");
     } else if (f && f.barva === naTahu && !(vybrane && vybrane.r === r && vybrane.s === s)) {
       vybrane = { r, s };
       moznosti = legalniTahy(r, s);
@@ -615,6 +725,8 @@
   document.getElementById("znovu").addEventListener("click", novaHra);
   document.querySelectorAll("#volbaCasu button").forEach((b) =>
     b.addEventListener("click", () => zvolCas(Number(b.dataset.minuty))));
+  document.getElementById("zvukTlacitko").addEventListener("click", prepniZvuk);
+  zobrazZvuk();
   setInterval(tik, 100);
   zvolCas(10);
 </script>
